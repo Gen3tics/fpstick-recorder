@@ -190,6 +190,8 @@ impl App {
         let folder = std::path::PathBuf::from("C:\\Users\\you\\Documents\\Recorder\\2026-11-11_164713");
         let command = presentmon::shown(exe, &presentmon::record_args("Overwatch.exe", &folder.join("frames.csv"), None));
         let still = |phase: Phase, seconds: f64| View::Running(Session::still(session::Status { net: true, since: "18:26:17".into(), phase, seconds, command: command.clone(), outcome: None }));
+        // "done-new": the finished screen as a first-time user meets it, with nothing chosen yet
+        let state = if state == "done-new" { self.choices = Choices::default(); "done" } else { state };
         self.view = match state {
             "countdown" => still(Phase::Countdown, 3.2),
             "recording" => still(Phase::Recording, 0.0),
@@ -515,16 +517,35 @@ impl App {
         note(ui, &format!("{} frames", o.frames));
 
         // what was played is asked now, when it is known, not before the match
-        label(ui, "This match (optional)");
+        // It is asked for plainly and cannot be overlooked (Luka, 11 Dec 2026, after the first stranger sent two
+        // runs with no mode: the heading had said "optional" and the prompt was grey). Until a mode is chosen every
+        // mode is a button on the screen, and the Send button says what is missing; sending without it is still
+        // possible, by a small link, so a first try is never refused.
+        ui.add_space(6.0);
+        ui.label(RichText::new("What did you record?").size(16.0).strong().color(INK));
+        note(ui, "Your page is named by it, and runs are compared by it.");
+        ui.add_space(2.0);
         // The mode comes first and is chosen from the game's own list: whether there is a map to name depends on
         // it (Luka, 15 Nov 2026). Two fields to a row: four to a row cut a map's name short ("Practice Rang").
         let colour = |f: modes::Family| { let (r, g, b) = f.rgb(); Color32::from_rgb(r, g, b) };
+        if modes::find(&self.choices.mode).is_none() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                ui.spacing_mut().button_padding = Vec2::new(7.0, 3.0);
+                for m in modes::MODES.iter() {
+                    let b = egui::Button::new(RichText::new(m.name).size(13.0).color(colour(m.family))).fill(FIELD).stroke(Stroke::new(1.0, colour(m.family).gamma_multiply(0.55))).corner_radius(CornerRadius::same(7));
+                    if ui.add(b).clicked() {
+                        self.choices.mode = m.name.to_string();
+                    }
+                }
+            });
+        } else {
         ui.columns(2, |c| {
             c[0].label(RichText::new("Mode").size(11.0).color(MUT));
             let chosen = modes::find(&self.choices.mode);
             let shown = match chosen {
                 Some(m) => RichText::new(m.name).color(colour(m.family)),
-                None => RichText::new("Choose the mode").color(MUT),
+                None => RichText::new("Choose the mode").color(AMBER).strong(),
             };
             let width = c[0].available_width();
             egui::ComboBox::from_id_salt("mode").selected_text(shown).width(width).height(460.0).show_ui(&mut c[0], |ui| {
@@ -542,17 +563,22 @@ impl App {
                     ui.selectable_value(&mut self.choices.mode, m.name.to_string(), text);
                 }
             });
+
             c[1].label(RichText::new(if modes::has_code(&self.choices.mode) { "Import code" } else { "Map" }).size(11.0).color(MUT));
             if modes::has_map(&self.choices.mode) {
                 // One click opens every map of the 5v5 and 6v6 queues at once, in the game's kinds of match; a
                 // second click takes one. Or a few letters and Enter: the list opens with the cursor in its
                 // search line (Luka, 15 Nov 2026: as easy as it can be made).
                 let said = self.choices.map.trim().to_string();
-                let shown = if said.is_empty() { RichText::new("Choose the map").color(MUT) } else { RichText::new(said) };
+                let no_map = said.is_empty();
+                let shown = if no_map { RichText::new("Choose the map").color(AMBER).strong() } else { RichText::new(said) };
                 let (width, opened_now) = (c[1].available_width(), !self.map_open);
                 let (map, typed) = (&mut self.choices.map, &mut self.map_typed);
                 let list = egui::ComboBox::from_id_salt("map").selected_text(shown).width(width).height(660.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(&mut c[1], |ui| map_list(ui, map, typed, opened_now));
                 self.map_open = list.inner.is_some();
+                if no_map {
+                    c[1].painter().rect_stroke(list.response.rect.expand(1.0), CornerRadius::same(6), Stroke::new(1.5, AMBER), egui::StrokeKind::Outside);
+                }
                 if !self.map_open {
                     self.map_typed.clear();
                 }
@@ -567,6 +593,7 @@ impl App {
                 c[1].label(RichText::new(if chosen.is_some() { "Asked for 5v5 and 6v6 only" } else { "Choose the mode first" }).size(13.0).color(MUT));
             }
         });
+        }
         // Hero and frame limit are no longer asked (Luka, 15 Nov 2026: they confuse more than they add; choices
         // saved with them are still read, the two are dropped). A frame limit set in the game is still read from
         // the game's own settings file.
@@ -621,7 +648,15 @@ impl App {
                     ui.label(RichText::new(why).size(13.0).color(RED));
                 }
                 drop(state);
-                if primary(ui, "Send and open my run page").clicked() {
+                let no_mode = modes::find(&self.choices.mode).is_none();
+                let missing = no_mode || (modes::has_map(&self.choices.mode) && self.choices.map.trim().is_empty());
+                let go = if missing {
+                    ui.add_sized(Vec2::new(ui.available_width(), 40.0), egui::Button::new(RichText::new(if no_mode { "Choose the mode to send" } else { "Choose the map to send" }).size(15.0).strong().color(MUT)).fill(FIELD).stroke(Stroke::new(1.0, EDGE)).corner_radius(CornerRadius::same(9)));
+                    ui.vertical_centered(|ui| ui.add(egui::Button::new(RichText::new("Send without saying what it was").size(12.0).color(MUT).underline()).frame(false)).clicked()).inner
+                } else {
+                    primary(ui, "Send and open my run page").clicked()
+                };
+                if go {
                     self.choices.save();
                     session::save_scene(&o.folder, &self.choices);
                     *sent.lock().unwrap() = Sent::Sending;
