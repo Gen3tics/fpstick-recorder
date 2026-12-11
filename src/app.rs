@@ -19,6 +19,19 @@ const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x6b);
 
 const PRESENTMON_RELEASES: &str = "https://github.com/GameTechDev/PresentMon/releases";
 
+/// Whether a newer recorder is out, as far as this window has been told: by the person's own "Check for a newer
+/// one" on the first screen, or by a server's answer to a Send. Nothing is asked in the background, ever (Luka,
+/// 11 Dec 2026: the check is the person's to trigger).
+#[derive(Clone)]
+enum Update {
+    NotAsked,
+    Asking,
+    Newest,
+    Newer(send::Current),
+    NotSaid,
+    Failed(String),
+}
+
 enum Sent {
     No,
     Sending,
@@ -100,6 +113,11 @@ fn map_list(ui: &mut egui::Ui, map: &mut String, typed: &mut String, opened_now:
 }
 
 /// A server's address as it is said in a sentence: "fpstick.com" for https://fpstick.com, the address as it is for plain http.
+/// A server's address as it is said on screen: "fpstick.com".
+fn shown_host(base: &str) -> &str {
+    base.strip_prefix("https://").unwrap_or(base)
+}
+
 fn shown(t: &send::Target) -> String {
     match t {
         send::Target::ThisPc => "this PC".into(),
@@ -124,6 +142,7 @@ pub struct App {
     map_open: bool,
     /// How many recordings are kept on this PC, for the number on the "Your runs" tab.
     kept: usize,
+    update: Arc<Mutex<Update>>,
 }
 
 impl App {
@@ -159,7 +178,7 @@ impl App {
             s.spacing.button_padding = Vec2::new(10.0, 6.0);
             s.spacing.default_area_size.y = 720.0; // room for the map list to show every map at once
         });
-        let mut app = App { choices: Choices::load(), view: View::Setup, choosing_key: false, key_refused: false, show_command: false, note: None, go, spin: matches!(show, Some("spin") | Some("spin-net")), map_typed: String::new(), map_open: false, kept: session::kept_runs(&platform::recordings_dir()).len() };
+        let mut app = App { choices: Choices::load(), view: View::Setup, choosing_key: false, key_refused: false, show_command: false, note: None, go, spin: matches!(show, Some("spin") | Some("spin-net")), map_typed: String::new(), map_open: false, kept: session::kept_runs(&platform::recordings_dir()).len(), update: Arc::new(Mutex::new(Update::NotAsked)) };
         if show == Some("spin-net") {
             // for testing the network record without a game: 64 times a second, a small packet to an address set
             // aside for documentation (192.0.2.1), which no machine has, and a larger one to this program itself,
@@ -417,12 +436,59 @@ impl App {
             if ui.link(RichText::new(if self.show_command { "Hide what will run" } else { "Don't trust us? See exactly what will run" }).size(13.0)).clicked() {
                 self.show_command = !self.show_command;
             }
+            ui.add_space(6.0);
+            Self::update_line(&self.update, &self.choices.send_to, ui);
         });
         if self.show_command {
             let exe = platform::find_presentmon().map(|p| p.display().to_string()).unwrap_or_else(|| "PresentMon.exe (not found on this PC)".into());
             let out = platform::recordings_dir().join("<date and time>").join("frames.csv");
             command_box(ui, &presentmon::shown(&exe, &presentmon::record_args(&self.choices.process, &out, self.choices.seconds())));
             note(ui, "That is Intel's PresentMon, unchanged. This program starts it, waits for your stop key, then reads the file it wrote. Nothing is sent anywhere until you press Send.");
+        }
+    }
+
+    /// "Version 0.1.7 is out", with the way to it, once that is known.
+    fn newer_notice(update: &Arc<Mutex<Update>>, ui: &mut egui::Ui) {
+        let Update::Newer(c) = update.lock().unwrap().clone() else { return };
+        ui.label(RichText::new(format!("Recorder version {} is out. This one is {}.", c.version, send::MINE)).size(13.0).color(AMBER));
+        if ui.link(RichText::new("Open the download").size(13.0)).on_hover_text(c.page()).clicked() {
+            platform::open_url(&c.page());
+        }
+    }
+
+    /// The foot of the first screen: this version, and the one request the recorder makes that is not a Send. It
+    /// asks the server recordings are sent to (FPStick's own unless another is typed in) which version is current,
+    /// and only on this click.
+    fn update_line(update: &Arc<Mutex<Update>>, send_to: &str, ui: &mut egui::Ui) {
+        let state = update.lock().unwrap().clone();
+        let base = match send::target(send_to) {
+            Ok(send::Target::Server(base)) => base,
+            _ => send::HOME.to_string(),
+        };
+        match &state {
+            Update::Asking => return note(ui, &format!("Asking {} which version is current…", shown_host(&base))),
+            Update::Newer(_) => return Self::newer_notice(update, ui),
+            Update::Newest => note(ui, &format!("Version {} is the newest.", send::MINE)),
+            Update::NotSaid => note(ui, &format!("{} does not say which version is current.", shown_host(&base))),
+            Update::Failed(why) => {
+                ui.label(RichText::new(why).size(12.0).color(AMBER));
+            }
+            Update::NotAsked => {}
+        }
+        let text = if matches!(state, Update::NotAsked) { format!("Version {} · Check for a newer one", send::MINE) } else { "Check again".to_string() };
+        if ui.link(RichText::new(text).size(12.0).color(MUT)).on_hover_text(format!("Asks {} once which version is current. Nothing about you or this PC goes with the question, and nothing is asked unless you click.", shown_host(&base))).clicked() {
+            *update.lock().unwrap() = Update::Asking;
+            let (update, ctx) = (update.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let now = match send::ask_current(&base) {
+                    Ok(Some(c)) if c.is_newer() => Update::Newer(c),
+                    Ok(Some(_)) => Update::Newest,
+                    Ok(None) => Update::NotSaid,
+                    Err(why) => Update::Failed(why),
+                };
+                *update.lock().unwrap() = now;
+                ctx.request_repaint();
+            });
         }
     }
 
@@ -660,7 +726,7 @@ impl App {
                     self.choices.save();
                     session::save_scene(&o.folder, &self.choices);
                     *sent.lock().unwrap() = Sent::Sending;
-                    let (sent, ctx, o, c) = (sent.clone(), ui.ctx().clone(), o.clone(), self.choices.clone());
+                    let (sent, ctx, o, c, update) = (sent.clone(), ui.ctx().clone(), o.clone(), self.choices.clone(), self.update.clone());
                     std::thread::spawn(move || {
                         let code = c.code_said();
                         let label = [c.map_said(), code.as_str(), c.mode.as_str()].iter().filter(|s| !s.trim().is_empty()).cloned().collect::<Vec<_>>().join(", ");
@@ -678,6 +744,10 @@ impl App {
                                 });
                                 let net = if o.net.is_some() { send::network_block(&o.packed, &data) } else { None };
                                 send::send_server(&host, &data, &info, net.as_deref()).map(|kept| {
+                                    // the server's answer names the current recorder: no question of its own is needed for it
+                                    if let Some(c) = kept.current.clone().filter(|c| c.is_newer()) {
+                                        *update.lock().unwrap() = Update::Newer(c);
+                                    }
                                     session::save_sent(&o.folder, &kept.page, &kept.delete_key);
                                     // the delete key rides after the "#": the browser keeps it, no server ever sees it
                                     (format!("{}#k={}", kept.page, kept.delete_key), kept.page)
@@ -723,6 +793,7 @@ impl App {
                 ui.label(RichText::new("Sent. Your run page is open in the browser.").size(14.0).color(GREEN));
                 ui.hyperlink(url);
                 drop(state);
+                Self::newer_notice(&self.update, ui);
                 if secondary(ui, "Record another", ui.available_width()).clicked() {
                     next = Some(View::Setup);
                 }

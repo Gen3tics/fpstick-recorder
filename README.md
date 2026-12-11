@@ -40,6 +40,12 @@ how a keylogger listens, and it is gone since 0.1.3.)
 - **Packets.** Windows keeps its own record of every UDP packet a program sends or receives. The recorder
   listens to it while recording and keeps, for the game's process only, each packet's time, direction and
   size. It never sees what is in a packet. The times are on the same clock PresentMon stamps frames with.
+- **Nothing is asked or sent in the background.** The recorder talks to a server on two occasions only, both a
+  click of yours: Send, and "Check for a newer one" at the foot of the first screen. The check asks the server
+  recordings are sent to (`/api/site`) which recorder version is current and carries nothing about you or
+  the PC. A Send's answer names the current version too, so after a Send the recorder can say that a newer one
+  is out without asking again. It never downloads or replaces anything itself: it opens the download in your
+  browser.
 - **Nothing is sent while recording.** Until 0.1.2 the recorder also looked up the way to the game's server
   and pinged three routers on it; that is gone since 0.1.3.
 - **Addresses** are used while recording, to tell the server's packets from others. They are never written

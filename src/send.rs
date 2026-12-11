@@ -167,6 +167,77 @@ pub struct Kept {
     pub page: String,
     /// The key that deletes the run. It is given to the browser after the "#" of the address, which is never sent to a server.
     pub delete_key: String,
+    /// The recorder version the server names as current, if it named one.
+    pub current: Option<Current>,
+}
+
+/// This recorder's own version.
+pub const MINE: &str = env!("CARGO_PKG_VERSION");
+
+/// The recorder version a server names as current, and where that one is downloaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Current {
+    pub version: String,
+    /// An https address, or nothing: then the site's own guide is where to look.
+    pub download: Option<String>,
+}
+
+impl Current {
+    /// Read from a server's answer. A version that is not plain dotted numbers, or a download that is not a plain
+    /// https address, is not believed: what a server says ends up on screen and in a browser's address bar.
+    pub fn from(version: Option<&str>, download: Option<&str>) -> Option<Current> {
+        let v = version?.trim();
+        if v.is_empty() || v.len() > 16 || !v.split('.').all(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit())) {
+            return None;
+        }
+        let download = download.map(str::trim).filter(|d| d.starts_with("https://") && d.len() <= 300 && d.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~:/".contains(&c))).map(String::from);
+        Some(Current { version: v.to_string(), download })
+    }
+
+    /// Whether it is newer than this recorder.
+    pub fn is_newer(&self) -> bool {
+        newer(&self.version, MINE)
+    }
+
+    /// The page to open for it.
+    pub fn page(&self) -> String {
+        self.download.clone().unwrap_or_else(|| format!("{}/guide", HOME))
+    }
+}
+
+/// Whether version `a` is newer than version `b`, both as dotted numbers: "0.1.10" is newer than "0.1.9", and "0.2"
+/// than "0.1.9". Anything that is not such a version is not newer than anything.
+pub fn newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Option<[u32; 4]> {
+        let p: Vec<u32> = v.trim().split('.').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+        (!p.is_empty() && p.len() <= 4).then(|| std::array::from_fn(|i| p.get(i).copied().unwrap_or(0)))
+    };
+    matches!((parts(a), parts(b)), (Some(x), Some(y)) if x > y)
+}
+
+fn agent(seconds: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(seconds)))
+        .http_status_as_error(false) // a refusal comes with words of its own, which are passed on
+        .max_redirects(0) // a request goes to the address that was named and nowhere else
+        .user_agent(concat!("FPStick-Recorder/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
+
+/// Asks the run-page server at `base` which recorder version is current. This is the one request the recorder makes
+/// that is not a Send, and it is made only when the person presses "Check for a newer version": nothing about the
+/// person or the PC is in it, and nothing is asked in the background. Ok(None): the server does not say.
+pub fn ask_current(base: &str) -> Result<Option<Current>, String> {
+    let mut reply = agent(20).get(format!("{}/api/site", base)).call().map_err(|e| said(&e, base).replace(" The recording is kept on this PC; try again.", "").replace(", so nothing was sent", ""))?;
+    let status = reply.status().as_u16();
+    if status != 200 {
+        return Err(format!("{} did not answer the question (answer {}).", base, status));
+    }
+    let text = reply.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|_| format!("{} gave an answer that could not be read.", base))?;
+    Ok(Current::from(v["recorder"].as_str(), v["download"].as_str()))
 }
 
 /// Sends one recording to the run-page server at `base` ("https://fpstick.com", "http://192.168.1.20:8770").
@@ -175,15 +246,7 @@ pub struct Kept {
 pub fn send_server(base: &str, packed: &[u8], info: &serde_json::Value, net: Option<&[u8]>) -> Result<Kept, String> {
     let body = upload_body(info, packed, net);
     // a whole match is about 20 MB: ten minutes covers a slow line out and the server's judging
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(600)))
-        .http_status_as_error(false) // a refusal comes with words of its own, which are passed on
-        .max_redirects(0) // a recording goes to the address that was named and nowhere else
-        .user_agent(concat!("FPStick-Recorder/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
-    let mut reply = agent.post(format!("{}/api/upload", base)).header("Content-Type", "application/octet-stream").send(&body[..]).map_err(|e| said(&e, base))?;
+    let mut reply = agent(600).post(format!("{}/api/upload", base)).header("Content-Type", "application/octet-stream").send(&body[..]).map_err(|e| said(&e, base))?;
     let status = reply.status().as_u16();
     let text = reply.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap_or(serde_json::Value::Null);
@@ -201,7 +264,7 @@ pub fn send_server(base: &str, packed: &[u8], info: &serde_json::Value, net: Opt
     if !path.starts_with("/r/") || path.len() > 64 || !path[3..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("The answer had no run page in it.".into());
     }
-    Ok(Kept { page: format!("{}{}", base, path), delete_key: key.to_string() })
+    Ok(Kept { page: format!("{}{}", base, path), delete_key: key.to_string(), current: Current::from(v["recorder_latest"].as_str(), v["recorder_download"].as_str()) })
 }
 
 /// What went wrong on the way to the server, in plain words.
@@ -224,6 +287,23 @@ fn said(e: &ureq::Error, base: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_newer_version_is_told_from_an_older_one() {
+        use super::{newer, Current};
+        assert!(newer("0.1.10", "0.1.9") && newer("0.2", "0.1.9") && newer("1.0.0", "0.9.9") && newer("0.1.7.1", "0.1.7"));
+        assert!(!newer("0.1.7", "0.1.7") && !newer("0.1.6", "0.1.7") && !newer("0.1.7", "0.1.7.0"));
+        assert!(!newer("", "0.1.7") && !newer("newest", "0.1.7") && !newer("0.1.x", "0.1.7") && !newer("1.2.3.4.5", "0.1.7"), "what is not a version is not newer");
+        // what a server says is believed only in its plain form
+        let c = Current::from(Some("0.2.0"), Some("https://github.com/Gen3tics/fpstick-recorder/releases/latest/download/FPStick-Recorder.zip")).unwrap();
+        assert_eq!((c.version.as_str(), c.page().as_str()), ("0.2.0", "https://github.com/Gen3tics/fpstick-recorder/releases/latest/download/FPStick-Recorder.zip"));
+        assert_eq!(Current::from(Some("0.2.0"), Some("http://example.org/x.exe")).unwrap().page(), "https://fpstick.com/guide", "a download that is not https is not offered");
+        assert_eq!(Current::from(Some("0.2.0"), Some("https://example.org/x?<script>")).unwrap().download, None);
+        for bad in [None, Some(""), Some("v0.2.0"), Some("0.2.0 <b>"), Some("0..2"), Some("999999.1"), Some("0.2.0.0.0.0.0.0.0")] {
+            assert_eq!(Current::from(bad, None), None, "{:?}", bad);
+        }
+        assert_eq!(Current::from(Some(super::MINE), None).map(|c| c.is_newer()), Some(false), "this version is not newer than itself");
+    }
+
     #[test]
     fn addresses_and_screens_are_read() {
         use super::{screen, target, Target};

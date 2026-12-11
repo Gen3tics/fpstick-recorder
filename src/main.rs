@@ -15,6 +15,7 @@ use std::path::Path;
 /// `recorder nettest`              checks the network record on this PC with packets this program sends to itself
 /// `recorder send FILE.fpsf`       hand a packed recording to the run-page program on this PC and print the run page's address
 /// `recorder send FILE.fpsf --to http://HOST:PORT`   send it to a run-page server instead
+/// `recorder latest [ADDRESS]`     ask a run-page server (FPStick's own unless one is named) which recorder version is current
 /// The picture and the screen of a program's window, as one line.
 fn screen_line(process: &str) -> String {
     match platform::game_screen(process) {
@@ -69,7 +70,12 @@ fn main() {
                 })
             });
             match sent {
-                Ok(kept) => println!("{}\ndelete key: {}", kept.page, kept.delete_key),
+                Ok(kept) => {
+                    println!("{}\ndelete key: {}", kept.page, kept.delete_key);
+                    if let Some(c) = kept.current.filter(|c| c.is_newer()) {
+                        println!("a newer recorder is out: {} (this one is {}), at {}", c.version, recorder::send::MINE, c.page());
+                    }
+                }
                 Err(why) => {
                     eprintln!("{}", why);
                     std::process::exit(1);
@@ -85,6 +91,21 @@ fn main() {
         },
         // what Windows says about the largest window of any running program: for trying the reading without the game
         Some("screen") if args.len() == 2 => println!("{}: {}", args[1], screen_line(&args[1])),
+        Some("latest") => {
+            let asked = recorder::send::target(args.get(1).map(String::as_str).unwrap_or("")).and_then(|t| match t {
+                recorder::send::Target::Server(base) => recorder::send::ask_current(&base).map(|c| (base, c)),
+                recorder::send::Target::ThisPc => Err("The run-page program on this PC does not say which recorder is current.".into()),
+            });
+            match asked {
+                Ok((base, Some(c))) if c.is_newer() => println!("{} says version {} is current. This one is {}. Download: {}", base, c.version, recorder::send::MINE, c.page()),
+                Ok((base, Some(c))) => println!("{} says version {} is current. This one is {}: nothing newer is out.", base, c.version, recorder::send::MINE),
+                Ok((base, None)) => println!("{} does not say which version is current.", base),
+                Err(why) => {
+                    eprintln!("{}", why);
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("info") => {
             println!("PresentMon: {}", platform::find_presentmon().map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into()));
             println!("administrator rights: {}", platform::is_elevated());
