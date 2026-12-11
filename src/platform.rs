@@ -89,6 +89,44 @@ pub fn memory_shown(kb: u64) -> String {
     format!("{} GB RAM", (kb as f64 / 1_048_576.0).round().max(1.0) as u64)
 }
 
+/// NVIDIA's own number for its driver, from Windows' version of it: "621.01" from "32.0.16.2101". It is the last
+/// digit of the third part and the fourth part's four digits (measured on an RTX 5090 on 11 Dec 2026 against
+/// nvidia-smi; "32.0.15.8180" is 581.80 the same way).
+pub fn nvidia_version(windows: &str) -> Option<String> {
+    let parts: Vec<u32> = windows.trim().split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    if parts.len() != 4 || parts[3] > 9999 {
+        return None;
+    }
+    let n = parts[2] % 10 * 10_000 + parts[3];
+    Some(format!("{}.{:02}", n / 100, n % 100))
+}
+
+/// The graphics driver's version as its maker's own program shows it, where that is known, and otherwise as Windows
+/// holds it. `provider`, `windows`: the driver's ProviderName and DriverVersion. `amd`: AMD's RadeonSoftwareVersion
+/// beside them, if the driver wrote one. Anything that is not a plain version number is not passed on.
+pub fn driver_shown(provider: &str, windows: &str, amd: Option<&str>) -> Option<String> {
+    let plain = |v: &str| (!v.is_empty() && v.len() <= 24 && v.starts_with(|c: char| c.is_ascii_digit()) && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then(|| v.to_string());
+    let (provider, windows) = (provider.to_ascii_lowercase(), windows.trim());
+    if provider.contains("nvidia") {
+        if let Some(v) = nvidia_version(windows) {
+            return Some(v);
+        }
+    }
+    if provider.contains("advanced micro devices") || provider.contains("amd") || provider.contains("ati ") {
+        if let Some(v) = amd.map(str::trim).and_then(plain) {
+            return Some(v);
+        }
+    }
+    plain(windows)
+}
+
+/// The version of the driver of the graphics card the main screen is plugged into: "621.01" for an NVIDIA card,
+/// "25.11.1" for an AMD card whose driver says so, otherwise Windows' own version of the driver ("32.0.101.6078").
+pub fn gpu_driver() -> Option<String> {
+    let (provider, windows, amd) = imp::gpu_driver_parts(&imp::gpu_name()?)?;
+    driver_shown(&provider, &windows, amd.as_deref())
+}
+
 /// The memory fitted in this PC, such as "32 GB RAM".
 pub fn memory() -> Option<String> {
     imp::memory_kb().map(memory_shown)
@@ -190,6 +228,28 @@ mod imp {
             }
             i += 1;
         }
+    }
+
+    fn reg_text(key: &str, value: &str) -> Option<String> {
+        let (key, val) = (wide(key), wide(value));
+        let mut buf = [0u16; 256];
+        let mut size = (buf.len() * 2) as u32;
+        let rc = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut size) };
+        (rc == 0).then(|| text(&buf)).filter(|s| !s.is_empty())
+    }
+
+    /// The driver of the graphics card of this name, as Windows keeps it for display adapters: who made it, its
+    /// version, and AMD's own version number beside it if there is one. Read from the registry, where any program
+    /// may read it; nothing is asked of the driver itself.
+    pub fn gpu_driver_parts(card: &str) -> Option<(String, String, Option<String>)> {
+        for n in 0..32 {
+            let key = format!("SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e968-e325-11ce-bfc1-08002be10318}}\\{:04}", n);
+            if reg_text(&key, "DriverDesc").as_deref() == Some(card) {
+                let version = reg_text(&key, "DriverVersion")?;
+                return Some((reg_text(&key, "ProviderName").unwrap_or_default(), version, reg_text(&key, "RadeonSoftwareVersion")));
+            }
+        }
+        None
     }
 
     /// The main screen's mode, such as "2560 x 1440 at 360 Hz". The game may render at another size.
@@ -349,6 +409,9 @@ mod imp {
     pub fn gpu_name() -> Option<String> {
         None
     }
+    pub fn gpu_driver_parts(_card: &str) -> Option<(String, String, Option<String>)> {
+        None
+    }
     pub fn memory_kb() -> Option<u64> {
         None
     }
@@ -409,6 +472,15 @@ mod tests {
         // the firmware gives kilobytes; a PC whose firmware cannot be read gives a little less than is fitted
         assert_eq!((memory_shown(8 * 1_048_576), memory_shown(33_554_432), memory_shown(33_455_000), memory_shown(134_217_728)), ("8 GB RAM".into(), "32 GB RAM".into(), "32 GB RAM".into(), "128 GB RAM".into()));
         assert_eq!(windowed.shown(), "1584 x 821 at 360 Hz");
+        // the driver's version: NVIDIA's own number out of Windows' (the first is this PC's, read beside nvidia-smi's 621.01)
+        assert_eq!((nvidia_version("32.0.16.2101"), nvidia_version("32.0.15.8180"), nvidia_version("23.21.13.9135"), nvidia_version("31.0.15.768")), (Some("621.01".into()), Some("581.80".into()), Some("391.35".into()), Some("507.68".into())));
+        assert_eq!((nvidia_version(""), nvidia_version("32.0.16"), nvidia_version("32.0.16.x"), nvidia_version("32.0.16.21010")), (None, None, None, None));
+        assert_eq!(driver_shown("NVIDIA", "32.0.16.2101", None), Some("621.01".into()));
+        assert_eq!(driver_shown("Advanced Micro Devices, Inc.", "32.0.21013.1000", Some("25.11.1")), Some("25.11.1".into()));
+        assert_eq!(driver_shown("Advanced Micro Devices, Inc.", "32.0.21013.1000", None), Some("32.0.21013.1000".into()), "without AMD's own number, Windows' version of the driver");
+        assert_eq!(driver_shown("Advanced Micro Devices, Inc.", "32.0.21013.1000", Some("<b>")), Some("32.0.21013.1000".into()));
+        assert_eq!(driver_shown("Intel Corporation", "32.0.101.6078", None), Some("32.0.101.6078".into()));
+        assert_eq!((driver_shown("NVIDIA", "", None), driver_shown("Someone", "a version", None)), (None, None));
         assert_eq!(crate::send::screen(Some(&windowed.shown())), (Some("1584 x 821".to_string()), Some("360".to_string())));
         let note = windowed.note("start");
         assert_eq!((note["picture"].as_str(), note["screen"].as_str(), note["refresh_hz"].as_u64(), note["game_in_front"].as_bool()), (Some("1584 x 821"), Some("2560 x 1440"), Some(360), Some(false)));

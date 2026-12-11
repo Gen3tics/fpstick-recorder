@@ -55,7 +55,9 @@ how a keylogger listens, and it is gone since 0.1.3.)
   large. Packets to other remote ends stay on the PC. (A recording made before 0.1.3 may also hold
   `ping.csv`, the route pings of that time; it is sent with such a recording.)
 - `run.json`: when it was recorded, the command that ran, what you chose (the mode, and the map for a 5v5
-  or 6v6 match or the import code for a custom game), the CPU model, graphics card model, how much memory
+  or 6v6 match or the import code for a custom game), the CPU model, graphics card model, the graphics driver's version (read from Windows' registry: NVIDIA's own
+  number such as 621.01 for an NVIDIA card; for other cards the maker's number if the driver wrote one, else
+  Windows' version of the driver), how much memory
   is fitted and the screen mode read from the PC, and the graphics settings from the game's own settings
   file (`Documents\Overwatch\Settings\Settings_v0.ini`, the sections named "Render"), read when the
   recording starts and again when it ends. Send includes the lines of that section (about 45, such as

@@ -50,8 +50,10 @@ fn main() {
             // what was typed in on the Done screen when the recording was made is in run.json too
             let typed = |k: &str| note.as_ref().and_then(|n| n["scene"][k].as_str()).map(|v| v.trim().to_string()).unwrap_or_default();
             // a recording made before 15 Nov 2026 may also hold a hero and a frame limit that were typed in then
+            // the driver as it was when the recording was made, if run.json holds it: today's may be another
+            let driver_then = note.as_ref().and_then(|n| n["read_from_this_pc"]["gpu_driver"].as_str()).map(String::from);
             let declared = serde_json::json!({"map": typed("map"), "mode": typed("mode"), "code": typed("code"), "hero": typed("hero"), "limit_fps": typed("frame_limit")});
-            let info = serde_json::json!({"declared": declared, "read": {"cpu": platform::cpu_name(), "gpu": platform::gpu_name(), "memory": platform::memory(), "resolution": resolution, "refresh_hz": refresh_hz}, "captured_at": captured_at, "game_settings": game_settings});
+            let info = serde_json::json!({"declared": declared, "read": {"cpu": platform::cpu_name(), "gpu": platform::gpu_name(), "gpu_driver": driver_then, "memory": platform::memory(), "resolution": resolution, "refresh_hz": refresh_hz}, "captured_at": captured_at, "game_settings": game_settings});
             let to = recorder::send::target(&args[3]).and_then(|t| match t {
                 recorder::send::Target::Server(base) => Ok(base),
                 recorder::send::Target::ThisPc => Err("Give a server's address after --to, such as https://fpstick.com".to_string()),
@@ -89,6 +91,7 @@ fn main() {
             println!("Overwatch running: {}", platform::process_running("Overwatch.exe"));
             println!("CPU: {}", platform::cpu_name().unwrap_or_else(|| "not read".into()));
             println!("graphics card: {}", platform::gpu_name().unwrap_or_else(|| "not read".into()));
+            println!("graphics driver: {}", platform::gpu_driver().unwrap_or_else(|| "not read".into()));
             println!("memory: {}", platform::memory().unwrap_or_else(|| "not read".into()));
             println!("main screen: {}", platform::display().unwrap_or_else(|| "not read".into()));
             println!("the game's window: {}", screen_line("Overwatch.exe"));
