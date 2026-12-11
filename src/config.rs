@@ -103,6 +103,15 @@ impl Choices {
         if crate::modes::has_map(&self.mode) { self.map.trim() } else { "" }
     }
 
+    /// What was played is asked afresh after every recording: when a new one starts, the mode and the map of the last
+    /// are let go, so neither goes out with another match by oversight (Luka, 11 Dec 2026: a remembered mode hid the
+    /// list of modes and left Send ready). A custom game's import code is kept; it is only offered once "Custom game"
+    /// has been chosen again.
+    pub fn forget_what_was_played(&mut self) {
+        self.mode.clear();
+        self.map.clear();
+    }
+
     /// The import code to say for this recording: only for a custom game.
     pub fn code_said(&self) -> String {
         if crate::modes::has_code(&self.mode) { crate::modes::code_shown(&self.code) } else { String::new() }
@@ -242,6 +251,16 @@ mod tests {
             assert!(key_allowed(vk) && !key_name(vk).starts_with("Key 0x"), "{}", name);
         }
         assert_eq!((stop_twin(0x37), stop_twin(0x50), stop_twin(0x06)), (Some(0x67), None, None));
+    }
+
+    #[test]
+    fn a_new_recording_starts_with_nothing_chosen() {
+        let mut c = Choices { mode: "Competitive 6v6".into(), map: "King's Row".into(), code: "VAXTA".into(), ..Choices::default() };
+        c.forget_what_was_played();
+        assert!(c.mode.is_empty() && c.map.is_empty(), "neither the mode nor the map of the last recording is carried over");
+        assert!(crate::modes::find(&c.mode).is_none() && c.map_said().is_empty() && c.code_said().is_empty(), "so nothing is said until it is chosen again");
+        c.mode = "Custom game".into();
+        assert_eq!(c.code_said(), "VAXTA", "the import code comes back once Custom game is chosen");
     }
 
     #[test]

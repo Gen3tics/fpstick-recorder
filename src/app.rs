@@ -209,7 +209,7 @@ impl App {
 
     fn record(&mut self, ctx: &egui::Context) {
         self.note = None;
-        self.choices.map.clear();
+        self.choices.forget_what_was_played();
         self.choices.save();
         let Some(exe) = platform::find_presentmon() else {
             self.note = Some("Intel's PresentMon was not found on this PC. Install it, then press Record again.".into());
