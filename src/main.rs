@@ -10,7 +10,7 @@ use std::path::Path;
 /// `recorder --go`                 the window, recording at once (used after Windows gave permission)
 /// `recorder pack IN.csv OUT.fpsf` read a recording and pack its frame data, nothing else
 /// `recorder info`                 what this PC looks like to the recorder
-/// `recorder record --process NAME.exe --out FOLDER [--seconds N | --stop-after N] [--network [--no-pings]] [--hold]`
+/// `recorder record --process NAME.exe --out FOLDER [--seconds N | --stop-after N] [--network] [--hold]`
 ///                                 one recording without the window, for testing; --stop-after ends it as the stop key would
 /// `recorder nettest`              checks the network record on this PC with packets this program sends to itself
 /// `recorder send FILE.fpsf`       hand a packed recording to the run-page program on this PC and print the run page's address
@@ -130,7 +130,7 @@ fn record(args: &[String]) -> i32 {
     let seconds = value("--seconds").and_then(|s| s.parse::<u64>().ok());
     let stop_after = value("--stop-after").and_then(|s| s.parse::<f64>().ok());
     // a fixed length is given in minutes in the window; here seconds are allowed, so the choice is made by hand
-    let choices = Choices { process, length: Length::WholeMatch, hold_to_stop: args.iter().any(|a| a == "--hold"), network: args.iter().any(|a| a == "--network"), pings: !args.iter().any(|a| a == "--no-pings"), ..Choices::default() };
+    let choices = Choices { process, length: Length::WholeMatch, hold_to_stop: args.iter().any(|a| a == "--hold"), network: args.iter().any(|a| a == "--network"), ..Choices::default() };
     let s = match seconds {
         Some(n) => session::start_for(choices, exe, out.into(), Some(n), || {}),
         None => session::start(choices, exe, out.into(), || {}),
@@ -149,7 +149,7 @@ fn record(args: &[String]) -> i32 {
                 println!("{} frames, {:.2} s recorded, {} bytes -> {} packed, in {}", o.frames, o.recorded_s, o.recording_bytes, o.packed_bytes, o.folder.display());
                 println!("{}", st.command);
                 match (&o.net, &o.net_note) {
-                    (Some(n), _) => println!("network: {} packets ({} in, {} out on the busiest of {} remote ends, share {:.3}), {} pings to {:?}, {} events lost, {} over IPv6", n.datagrams, n.received, n.sent, n.flows, n.flow1_share, n.probes, n.hops, n.events_lost, n.ipv6),
+                    (Some(n), _) => println!("network: {} packets ({} in, {} out on the busiest of {} remote ends, share {:.3}), {} events lost, {} over IPv6", n.datagrams, n.received, n.sent, n.flows, n.flow1_share, n.events_lost, n.ipv6),
                     (None, Some(why)) => println!("network: none. {}", why),
                     _ => {}
                 }
@@ -173,7 +173,7 @@ fn record(args: &[String]) -> i32 {
 /// and a time stamp that lies between the moments before and after it was sent.
 fn nettest() -> i32 {
     use recorder::net;
-    let cap = match net::NetCapture::start(std::process::id(), true, false) {
+    let cap = match net::NetCapture::start(std::process::id(), true) {
         Ok(c) => c,
         Err(why) => {
             eprintln!("{}", why);
@@ -211,8 +211,6 @@ fn nettest() -> i32 {
             println!("  {}", line);
         }
     }
-    let (me, first) = net::ping_check();
-    println!("ping to this PC: {}; first router on the way out answered: {}", me.map(|ms| format!("{:.3} ms", ms)).unwrap_or_else(|| "no answer".into()), first);
     println!("{} of 5 packets found exactly", ok);
     if ok == 5 { 0 } else { 1 }
 }

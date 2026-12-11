@@ -32,9 +32,6 @@ pub struct Choices {
     pub place: Place,
     /// "Game network stats": the times and sizes of the game's packets.
     pub network: bool,
-    /// With the network stats only: pings to the home router, the provider's first router and the last
-    /// router before the server. They are most of what the recorder itself costs while recording.
-    pub pings: bool,
     pub length: Length,
     /// Windows virtual-key code of the stop key. 0x06 is the mouse's front side button.
     pub stop_key: u16,
@@ -54,7 +51,6 @@ impl Default for Choices {
         Choices {
             place: Place::InQueue,
             network: true,
-            pings: true,
             length: Length::WholeMatch,
             stop_key: 0x06,
             hold_to_stop: true,
@@ -139,6 +135,10 @@ pub fn key_name(vk: u16) -> String {
         0x22 => "Page Down".into(),
         0x23 => "End".into(),
         0x24 => "Home".into(),
+        0x25 => "Left arrow".into(),
+        0x26 => "Up arrow".into(),
+        0x27 => "Right arrow".into(),
+        0x28 => "Down arrow".into(),
         0x2D => "Insert".into(),
         0x2E => "Delete".into(),
         0x30..=0x39 | 0x41..=0x5A => ((vk as u8) as char).to_string(),
@@ -148,6 +148,49 @@ pub fn key_name(vk: u16) -> String {
         0x91 => "Scroll Lock".into(),
         _ => format!("Key {:#04x}", vk),
     }
+}
+
+/// The stop key named by a key press in the recorder's own window, by the name the window gives the key
+/// ("P", "7", "F9", "Insert"). A new stop key is learnt this way, as any program hears a key pressed in its own
+/// window. None: a key that cannot be the stop key (punctuation, whose place depends on the keyboard's country).
+pub fn key_from_window(name: &str) -> Option<u16> {
+    let vk = match name {
+        "Backspace" => 0x08,
+        "Tab" => 0x09,
+        "Enter" => 0x0D,
+        "Space" => 0x20,
+        "PageUp" => 0x21,
+        "PageDown" => 0x22,
+        "End" => 0x23,
+        "Home" => 0x24,
+        "Left" => 0x25,
+        "Up" => 0x26,
+        "Right" => 0x27,
+        "Down" => 0x28,
+        "Insert" => 0x2D,
+        "Delete" => 0x2E,
+        _ => match name.as_bytes() {
+            [c] if c.is_ascii_uppercase() || c.is_ascii_digit() => *c as u16,
+            [b'F', number @ ..] => match std::str::from_utf8(number).ok().and_then(|n| n.parse::<u16>().ok()) {
+                Some(n @ 1..=24) => 0x6F + n,
+                _ => return None,
+            },
+            _ => return None,
+        },
+    };
+    key_allowed(vk).then_some(vk)
+}
+
+/// The stop key named by a mouse button pressed in the recorder's own window: the third button (the wheel) and
+/// the two side buttons. The two main buttons cannot be the stop key.
+pub fn key_from_mouse_button(number: u8) -> Option<u16> {
+    matches!(number, 3..=5).then_some(number as u16 + 1)
+}
+
+/// A second key that stops a recording as well: a digit's twin on the number pad. The window does not say which
+/// of the two was pressed when the stop key was chosen, so either one stops.
+pub fn stop_twin(vk: u16) -> Option<u16> {
+    (0x30..=0x39).contains(&vk).then_some(vk + 0x30)
 }
 
 /// Keys that may be chosen as the stop key: not the two main mouse buttons, not the modifier keys.
@@ -179,7 +222,26 @@ mod tests {
         assert_eq!(back, c);
         let old: Choices = serde_json::from_str("{\"map\":\"Ilios\"}").unwrap();
         assert_eq!((old.map.as_str(), old.stop_key, old.hold_to_stop), ("Ilios", 0x06, true));
-        assert!(old.pings, "choices saved before the ping tick box existed keep pinging");
+        // a file saved by a version that still pinged the route names "pings": it is read all the same
+        let older: Choices = serde_json::from_str("{\"map\":\"Ilios\",\"pings\":true}").unwrap();
+        assert_eq!(older.map.as_str(), "Ilios");
+    }
+
+    #[test]
+    fn a_stop_key_is_learnt_from_a_press_in_the_window() {
+        assert_eq!((key_from_window("P"), key_from_window("7"), key_from_window("F9"), key_from_window("F24")), (Some(0x50), Some(0x37), Some(0x78), Some(0x87)));
+        assert_eq!((key_from_window("Insert"), key_from_window("Space"), key_from_window("Left")), (Some(0x2D), Some(0x20), Some(0x25)));
+        assert_eq!(key_from_window("F"), Some(0x46), "the letter F is a key of its own, not an F key without a number");
+        for no in ["Escape", "Comma", "Minus", "F0", "F25", "p", "", "PP", "Copy"] {
+            assert_eq!(key_from_window(no), None, "{}", no);
+        }
+        assert_eq!((key_from_mouse_button(1), key_from_mouse_button(2), key_from_mouse_button(3), key_from_mouse_button(4), key_from_mouse_button(5), key_from_mouse_button(6)), (None, None, Some(0x04), Some(0x05), Some(0x06), None));
+        // every key that can be learnt has a proper name, and is one the recording will listen for
+        for name in ["P", "7", "F9", "Insert", "Space", "Left", "Up", "Right", "Down", "Tab", "Enter", "Backspace", "Home", "End", "PageUp", "PageDown", "Delete"] {
+            let vk = key_from_window(name).unwrap();
+            assert!(key_allowed(vk) && !key_name(vk).starts_with("Key 0x"), "{}", name);
+        }
+        assert_eq!((stop_twin(0x37), stop_twin(0x50), stop_twin(0x06)), (Some(0x67), None, None));
     }
 
     #[test]

@@ -27,28 +27,33 @@ own decision under that game's terms; the sections below say exactly what this p
 5. Reads the file PresentMon wrote and packs the frame timing into `frames.fpsf` beside it.
 6. Shows what would be sent and what stays on the PC. Nothing is sent before you press Send.
 
-The stop key is read by asking Windows for the key's state a few dozen times a second. The recorder does
-not install a hook into the mouse's or keyboard's input.
+The stop key is read by asking Windows for that one key's state while a recording runs: ten times a second
+if it has to be held, forty if a single press stops it. No other key is ever asked about (a digit also
+counts on the number pad, so there it is two), and the recorder does not install a hook into the mouse's
+or keyboard's input. A new stop key is learnt from a press in the recorder's own window ("Change"), the way any program
+hears a key pressed in its window: a letter, a digit, an F key, a few named keys, or the mouse's wheel or
+side buttons. (Until 0.1.2 "Change" asked Windows about every key in turn until one was down. That is also
+how a keylogger listens, and it is gone since 0.1.3.)
 
 ## Game network stats
 
 - **Packets.** Windows keeps its own record of every UDP packet a program sends or receives. The recorder
   listens to it while recording and keeps, for the game's process only, each packet's time, direction and
   size. It never sees what is in a packet. The times are on the same clock PresentMon stamps frames with.
-- **Route.** Once the game is talking to a server, the way there is looked up once, and three routers on it
-  (the home router, the provider's first, and the last before the server) are pinged five times a second.
-- **Addresses** are used while recording, to tell the server's packets from others and to aim the pings.
-  They are never written to a file.
+- **Nothing is sent while recording.** Until 0.1.2 the recorder also looked up the way to the game's server
+  and pinged three routers on it; that is gone since 0.1.3.
+- **Addresses** are used while recording, to tell the server's packets from others. They are never written
+  to a file.
 
 ## What is in a recording's folder (Documents\Recorder\<date and time>)
 
 - `frames.csv`: PresentMon's own file. It stays on the PC.
 - `frames.fpsf`: the packed frame timing. This is what Send sends.
-- `udp.csv`, `ping.csv`, `net.json`: the network stats, if switched on. Remote ends are numbered and
-  routers are named by role; there are no addresses in them. Send packs the match server's rows of
-  `udp.csv` and all of `ping.csv` (format FPSN1, described at the top of `framedata/src/net.rs`) and
-  sends that with the frames: when each packet passed, which way, how large; when each ping was sent,
-  to which router by role, how long the reply took. Packets to other remote ends stay on the PC.
+- `udp.csv`, `net.json`: the network stats, if switched on. Remote ends are numbered; there are no
+  addresses in them. Send packs the match server's rows of `udp.csv` (format FPSN1, described at the top
+  of `framedata/src/net.rs`) and sends that with the frames: when each packet passed, which way, how
+  large. Packets to other remote ends stay on the PC. (A recording made before 0.1.3 may also hold
+  `ping.csv`, the route pings of that time; it is sent with such a recording.)
 - `run.json`: when it was recorded, the command that ran, what you chose (the mode, and the map for a 5v5
   or 6v6 match or the import code for a custom game), the CPU model, graphics card model, how much memory
   is fitted and the screen mode read from the PC, and the graphics settings from the game's own settings
@@ -97,8 +102,8 @@ While the game is being recorded the recorder does only what the recording needs
   event; raw input would wake the recorder for every mouse report.
 - **Game network stats:** Windows is asked for the four UDP events only, so other programs' traffic never
   reaches the recorder. The thread that reads them runs below ordinary priority; the events are stamped by
-  Windows when they happen, so reading them late changes nothing. The ping threads keep ordinary priority,
-  because a ping's time is taken on its thread. Nothing is written to disk until the recording has ended.
+  Windows when they happen, so reading them late changes nothing. Nothing is written to disk until the
+  recording has ended.
 - Lists are sized for half an hour before the recording starts, so nothing is moved in memory during play.
 
 Measured on the first PC (Ryzen 7 9850X3D) over 20 seconds of recording a test window, from Windows' count
@@ -108,11 +113,10 @@ of processor cycles (the command-line recorder, whose own loop adds 4 wake-ups a
 |---|---|---|
 | Frames, stop key held for a second | 1.8 ms (0.009 % of one core) | 12 |
 | Frames, stop key pressed once | 3.5 ms | 35 |
-| Frames and network, two routers pinged | 21 to 24 ms (0.11 %) | 55 |
+| Frames and network, two routers pinged (until 0.1.2) | 21 to 24 ms (0.11 %) | 55 |
 
-Nearly all of the network figure is the pings: five a second to each router. They are a tick box of their
-own under "Game network stats" ("Ping the route to the server"); without them the game's packets are still recorded. Before these changes the same
-measurement gave 7 to 9 ms and 43 wake-ups for frames, 31 to 33 ms and 85 wake-ups with network.
+Nearly all of that last figure was the pings, which are gone since 0.1.3; frames and network without pings
+has not been measured again.
 
 The system timer step stayed at 15.625 ms before, during and after: the recorder does not raise the timer
 resolution. PresentMon's own cost is not in these figures, and none of this was measured with the game running.

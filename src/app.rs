@@ -112,6 +112,8 @@ pub struct App {
     view: View,
     /// Waiting for the next key or mouse button, to become the stop key.
     choosing_key: bool,
+    /// The last key pressed while choosing was one that cannot be the stop key.
+    key_refused: bool,
     show_command: bool,
     note: Option<String>,
     go: bool,
@@ -157,7 +159,7 @@ impl App {
             s.spacing.button_padding = Vec2::new(10.0, 6.0);
             s.spacing.default_area_size.y = 720.0; // room for the map list to show every map at once
         });
-        let mut app = App { choices: Choices::load(), view: View::Setup, choosing_key: false, show_command: false, note: None, go, spin: matches!(show, Some("spin") | Some("spin-net")), map_typed: String::new(), map_open: false, kept: session::kept_runs(&platform::recordings_dir()).len() };
+        let mut app = App { choices: Choices::load(), view: View::Setup, choosing_key: false, key_refused: false, show_command: false, note: None, go, spin: matches!(show, Some("spin") | Some("spin-net")), map_typed: String::new(), map_open: false, kept: session::kept_runs(&platform::recordings_dir()).len() };
         if show == Some("spin-net") {
             // for testing the network record without a game: 64 times a second, a small packet to an address set
             // aside for documentation (192.0.2.1), which no machine has, and a larger one to this program itself,
@@ -187,12 +189,12 @@ impl App {
         let exe = "C:\\Program Files\\Intel\\PresentMon\\PresentMonConsoleApplication\\PresentMon-2.6.0-x64.exe";
         let folder = std::path::PathBuf::from("C:\\Users\\you\\Documents\\Recorder\\2026-11-11_164713");
         let command = presentmon::shown(exe, &presentmon::record_args("Overwatch.exe", &folder.join("frames.csv"), None));
-        let still = |phase: Phase, seconds: f64| View::Running(Session::still(session::Status { net: true, pings: true, since: "18:26:17".into(), phase, seconds, command: command.clone(), outcome: None }));
+        let still = |phase: Phase, seconds: f64| View::Running(Session::still(session::Status { net: true, since: "18:26:17".into(), phase, seconds, command: command.clone(), outcome: None }));
         self.view = match state {
             "countdown" => still(Phase::Countdown, 3.2),
             "recording" => still(Phase::Recording, 0.0),
             "finishing" => still(Phase::Finishing, 557.0),
-            "done" => View::Done(Outcome { game_settings: Some(serde_json::json!({"section": "Render.13", "values": {"TextureDetail": "1"}, "changed_while_recording": false})), packed: folder.join("frames.fpsf"), folder, recording_bytes: 38_300_000, packed_bytes: 6_310_000, frames: 167_865, recorded_s: 557.0, captured_at: "2026-11-11T16:47:13".into(), cpu: Some("AMD Ryzen 7 9850X3D 8-Core Processor".into()), gpu: Some("NVIDIA GeForce RTX 5090".into()), memory: Some("32 GB RAM".into()), display: Some("2560 x 1440 at 360 Hz".into()), net: Some(recorder::net::NetSummary { datagrams: 106_512, received: 35_310, sent: 35_600, flows: 3, flow1_share: 0.666, probes: 8_340, hops: vec!["router", "isp", "edge"], pings_asked: true, events_lost: 0, ipv6: 0 }), net_note: None }, Arc::new(Mutex::new(Sent::No))),
+            "done" => View::Done(Outcome { game_settings: Some(serde_json::json!({"section": "Render.13", "values": {"TextureDetail": "1"}, "changed_while_recording": false})), packed: folder.join("frames.fpsf"), folder, recording_bytes: 38_300_000, packed_bytes: 6_310_000, frames: 167_865, recorded_s: 557.0, captured_at: "2026-11-11T16:47:13".into(), cpu: Some("AMD Ryzen 7 9850X3D 8-Core Processor".into()), gpu: Some("NVIDIA GeForce RTX 5090".into()), memory: Some("32 GB RAM".into()), display: Some("2560 x 1440 at 360 Hz".into()), net: Some(recorder::net::NetSummary { datagrams: 106_512, received: 35_310, sent: 35_600, flows: 3, flow1_share: 0.666, events_lost: 0, ipv6: 0 }), net_note: None }, Arc::new(Mutex::new(Sent::No))),
             "failed" => View::Failed("Overwatch is not running. Start the game, then press Record again.".into()),
             "runs" => View::Runs(session::kept_runs(&platform::recordings_dir())),
             "command" => {
@@ -291,23 +293,6 @@ fn what_row(ui: &mut egui::Ui, on: &mut bool, usable: bool, name: &str, tag: &st
     });
 }
 
-/// An optional extra under a row of "What to record": a tick box, set in under the switch above it.
-fn sub_check(ui: &mut egui::Ui, on: &mut bool, name: &str, what: &str, help: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(48.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.horizontal(|ui| {
-                ui.checkbox(on, RichText::new(name).size(13.0).color(INK));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(" ? ").size(12.0).color(MUT)).sense(Sense::hover())).on_hover_text(help);
-                });
-            });
-            ui.label(RichText::new(what).size(12.0).color(MUT));
-        });
-    });
-}
-
 fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add_sized(Vec2::new(ui.available_width(), 40.0), egui::Button::new(RichText::new(text).size(15.0).strong().color(ON_AMBER)).fill(AMBER).stroke(Stroke::NONE).corner_radius(CornerRadius::same(9)))
 }
@@ -356,11 +341,6 @@ impl App {
             "Intel's PresentMon records when each frame started and how long it took. Windows asks for administrator rights for this.");
         what_row(ui, &mut self.choices.network, true, "Game network stats", "", "Server updates and how many arrive late",
             "Windows' own record of the packets the game sends and receives: their times and sizes, never their contents. Addresses are used while recording and never written to a file.");
-        if self.choices.network {
-            sub_check(ui, &mut self.choices.pings, "Ping the route to the server",
-                "Your router, your provider's first router and the last router before the server. Adds a little: whether a network delay may come from your path to the server.",
-                "Five pings a second to each of the three. This is most of what the recorder itself costs while recording: roughly a thousandth of one processor core. Without it the game's own packets are still recorded.");
-        }
         what_row(ui, &mut later, false, "Your inputs", "later", "Mouse and key timing", "Not recorded.");
 
         label(ui, "How long");
@@ -377,15 +357,37 @@ impl App {
                 ui.label(RichText::new(text).size(13.0));
             });
             if secondary(ui, if self.choosing_key { "Cancel" } else { "Change" }, 74.0).clicked() {
-                self.choosing_key = !self.choosing_key;
+                (self.choosing_key, self.key_refused) = (!self.choosing_key, false);
             }
         });
         if self.choosing_key {
-            if let Some(vk) = platform::pressed_key() {
-                self.choices.stop_key = vk;
-                self.choosing_key = false;
+            // The new stop key is the next key or mouse button pressed in this window, heard as any program hears
+            // what is pressed in its own window. Nothing asks Windows about the keyboard as a whole: until 0.1.2 every
+            // key was asked about in turn while this waited, which is also how a keylogger listens.
+            let heard = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => Some(Err(false)),
+                    egui::Event::Key { key, pressed: true, repeat: false, .. } => Some(config::key_from_window(key.name()).ok_or(true)),
+                    egui::Event::PointerButton { button, pressed: true, .. } => match button {
+                        egui::PointerButton::Middle => config::key_from_mouse_button(3).map(Ok),
+                        egui::PointerButton::Extra1 => config::key_from_mouse_button(4).map(Ok),
+                        egui::PointerButton::Extra2 => config::key_from_mouse_button(5).map(Ok),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            });
+            match heard {
+                Some(Ok(vk)) => {
+                    self.choices.stop_key = vk;
+                    (self.choosing_key, self.key_refused) = (false, false);
+                }
+                Some(Err(refused)) => (self.choosing_key, self.key_refused) = (refused, refused),
+                None => {}
             }
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        if self.key_refused {
+            note(ui, "That key cannot be the stop key. Use a letter, a digit, an F key, or a side button of the mouse.");
         }
         ui.horizontal(|ui| {
             switch(ui, &mut self.choices.hold_to_stop, true);
@@ -500,9 +502,6 @@ impl App {
             note(ui, "Frames: Intel's PresentMon, unchanged. When each frame started and how long it took.");
             if st.net {
                 note(ui, "Network: Windows' own record of the packets Overwatch.exe sends and receives. Their times and sizes, never their contents.");
-                if st.pings {
-                    note(ui, "Route: pings to three routers on the way to the server.");
-                }
             }
         }
         None
@@ -591,14 +590,7 @@ impl App {
         if !parts.is_empty() {
             item(ui, true, format!("Read from this PC: {}", parts.join(" · ")));
         }
-        let net_line = o.net.as_ref().map(|n| {
-            let routers = match n.hops.len() {
-                0 if !n.pings_asked => "the route was not pinged, as you chose".to_string(),
-                0 => "no router answered, so the route was not pinged".to_string(),
-                k => format!("{} pings to {} router{} on the way", n.probes, k, if k == 1 { "" } else { "s" }),
-            };
-            format!("Times and sizes of {} of the game's packets; {}", n.datagrams, routers)
-        });
+        let net_line = o.net.as_ref().map(|n| format!("Times and sizes of {} of the game's packets", n.datagrams));
         if let Some(line) = &net_line {
             item(ui, true, line.clone());
         }
@@ -613,7 +605,7 @@ impl App {
         label(ui, "Stays on this PC");
         item(ui, false, format!("The recording itself ({}), kept in {} until you delete it", size(o.recording_bytes), o.folder.display()));
         if o.net.is_some() {
-            item(ui, false, "What was in the packets, and every address: the server's and the routers'".into());
+            item(ui, false, "What was in the packets, and the server's address".into());
         }
         item(ui, false, "File names, folders, your Windows user name, the PC's name".into());
 

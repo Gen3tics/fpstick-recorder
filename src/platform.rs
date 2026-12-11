@@ -139,8 +139,10 @@ mod imp {
         }
     }
 
-    /// Whether a key or mouse button is down right now. This asks Windows for the key's state 10 or 40
-    /// times a second. The other ways of hearing a key cost the game more: a hook sits in the path of
+    /// Whether a key or mouse button is down right now. Used for one key only, the stop key, while a
+    /// recording runs: it asks Windows for that key's state 10 times a second. No other key is ever asked
+    /// about (until 0.1.2 a new stop key was learnt by asking about every key in turn; since 0.1.3 it is
+    /// heard as an ordinary key press in the recorder's own window). The other ways of hearing a key cost the game more: a hook sits in the path of
     /// every mouse and keyboard event, and raw input wakes the listener for every mouse report, thousands
     /// a second from a fast mouse.
     pub fn key_down(vk: u16) -> bool {
@@ -375,11 +377,6 @@ mod imp {
 }
 
 pub use imp::*;
-
-/// The first key or mouse button found down that may serve as a stop key.
-pub fn pressed_key() -> Option<u16> {
-    (1u16..=0xFE).find(|vk| crate::config::key_allowed(*vk) && key_down(*vk))
-}
 
 /// Two rising tones: the recording has started.
 pub fn sound_start() {

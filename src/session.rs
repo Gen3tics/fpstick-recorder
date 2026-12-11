@@ -46,8 +46,6 @@ pub struct Outcome {
 pub struct Status {
     /// Whether the network is being recorded too.
     pub net: bool,
-    /// Whether the route is being pinged as well.
-    pub pings: bool,
     /// The time of day the recording began, such as "18:26:17".
     pub since: String,
     pub phase: Phase,
@@ -98,7 +96,7 @@ pub fn start(choices: Choices, exe: PathBuf, root: PathBuf, changed: impl Fn() +
 
 /// As `start`, with the fixed length given in seconds (None: until told to stop).
 pub fn start_for(choices: Choices, exe: PathBuf, root: PathBuf, seconds: Option<u64>, changed: impl Fn() + Send + 'static) -> Session {
-    let status = Arc::new(Mutex::new(Status { net: false, pings: false, since: String::new(), phase: Phase::Countdown, seconds: COUNTDOWN_S as f64, command: String::new(), outcome: None }));
+    let status = Arc::new(Mutex::new(Status { net: false, since: String::new(), phase: Phase::Countdown, seconds: COUNTDOWN_S as f64, command: String::new(), outcome: None }));
     let (stop, cancel) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (st, sp, cn) = (status.clone(), stop.clone(), cancel.clone());
     std::thread::spawn(move || {
@@ -154,7 +152,7 @@ fn run(c: &Choices, seconds: Option<u64>, exe: &Path, root: &Path, stop: &Atomic
     // If it cannot start, the frames are still recorded and the reason is kept.
     let (mut capture, mut net_note) = (None, None);
     if c.network {
-        match net::pid_of(&c.process).ok_or_else(|| "The game's process was not found for the network record.".to_string()).and_then(|pid| net::NetCapture::start(pid, false, c.pings)) {
+        match net::pid_of(&c.process).ok_or_else(|| "The game's process was not found for the network record.".to_string()).and_then(|pid| net::NetCapture::start(pid, false)) {
             Ok(n) => capture = Some(n),
             Err(why) => net_note = Some(why),
         }
@@ -178,7 +176,6 @@ fn run(c: &Choices, seconds: Option<u64>, exe: &Path, root: &Path, stop: &Atomic
     set(&|s| {
         s.phase = Phase::Recording;
         s.net = with_net;
-        s.pings = with_net && c.pings;
         s.since = since.clone();
     });
 
@@ -205,7 +202,7 @@ fn run(c: &Choices, seconds: Option<u64>, exe: &Path, root: &Path, stop: &Atomic
             break;
         }
         // The stop key counts only after it has been seen up once, so a key held at the start does not end it.
-        let down = platform::key_down(c.stop_key);
+        let down = platform::key_down(c.stop_key) || crate::config::stop_twin(c.stop_key).map(platform::key_down).unwrap_or(false);
         released_once |= !down;
         down_since = if down && released_once { down_since.or(Some(Instant::now())) } else { None };
         if down_since.map(|t| t.elapsed() >= hold).unwrap_or(false) {
@@ -281,7 +278,7 @@ fn run(c: &Choices, seconds: Option<u64>, exe: &Path, root: &Path, stop: &Atomic
         "scene": {"map": c.map_said(), "mode": c.mode, "code": c.code_said()},
         "read_from_this_pc": {"cpu": out.cpu, "gpu": out.gpu, "memory": out.memory, "display": out.display, "game_window": screen.as_ref().map(|(s, at)| s.note(at)), "main_screen": platform::display()},
         "frames": frames, "recorded_s": recorded_s,
-        "network": out.net.as_ref().map(|n| serde_json::json!({"packets": n.datagrams, "remote_ends": n.flows, "route_pings_asked_for": n.pings_asked, "pings": n.probes, "routers_pinged": n.hops, "events_lost": n.events_lost})),
+        "network": out.net.as_ref().map(|n| serde_json::json!({"packets": n.datagrams, "remote_ends": n.flows, "events_lost": n.events_lost})),
         "network_note": out.net_note,
         "game_settings": settings_note,
     });
